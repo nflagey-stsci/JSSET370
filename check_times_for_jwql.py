@@ -108,9 +108,9 @@ def compare_times(fits_fn):
             groups_df['group_end_time'].iloc[-1])
 
         # Recursively calculate all group times backwards from the last entry
-        all_group_end_times = []
-        all_grp_nums = []
-        all_int_nums = []
+        all_group_end_times = [groups_df['group_end_time'].iloc[-1]]
+        all_grp_nums = [ngroups]
+        all_int_nums = [nints]
         # Make lists for entries that are in the existing table, starting from last
         new_group_end_times = [groups_df['group_end_time'].iloc[-1]]
         # Loop through the total number of groups, starting with the final packets group_end_time
@@ -145,7 +145,6 @@ def compare_times(fits_fn):
 
         # Add new column with calculated group end times
         groups_df['new_group_end_time'] = np.flip(new_group_end_times)
-
         # Compute difference NEW - OLD
         groups_df['diff_group_end_time'] = (
                 pd.to_datetime(groups_df['group_end_time'])
@@ -321,11 +320,12 @@ print('fits_fn, readpatt, subarray, f_discrepancies, mean_discrepancy(ms), max_d
 for fits_fn in fits_fns:
     # if 'jw05177001001_04102_00001' in fits_fn.name:
     # if ('jw02454' in fits_fn.name) & ('ALLSEG' in fits_fn.name):
-    if ('jw01729' in fits_fn.name) & ('ALLSEG' in fits_fn.name):
+    # if ('jw01729' in fits_fn.name) & ('ALLSEG' in fits_fn.name):
+    if ('jw01373' in fits_fn.name) & ('nrc' in fits_fn.name):
     # if 'jw03838001001_04102_00001' in fits_fn.name:
     # if 'nrs' in fits_fn.name:
     # if ('2457' in fits_fn.name) & ('nrs' in fits_fn.name):
-        old_d, new_d = compare_times(fits_fn, force_tframe=None)
+        old_d, new_d = compare_times(fits_fn)
         all_new_durations.append(new_d)
         all_old_durations.append(old_d)
 
