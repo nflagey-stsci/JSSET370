@@ -1,27 +1,27 @@
-### Check times from GROUP
+# Check times from GROUP table
+
 import pandas as pd
 from astropy.io import fits
-from astropy.time import Time
 from datetime import datetime
 import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
 import numpy as np
 from pathlib import Path
 from scipy.optimize import curve_fit
-from scipy.stats import linregress
+import sqlite3
 
 
 # Find all FITS files
 
-fits_fns = sorted(Path('fitsfiles').rglob('*fits'))
+fits_fns = sorted(Path('fitsfiles').glob('*fits'))
 
 
 # ===== MAIN FUNCTIONS ========================================================
 
-def parse_times(fits_fn, verbose=False):
+def parse_times(fits_fn, delete_data=False, verbose=False):
 
     # Open FITS
-    with fits.open(fits_fn) as fits_hdul:
+    with fits.open(fits_fn, mode='update') as fits_hdul:
 
         # Getting parameters from primary header
         NGROUPS = fits_hdul[0].header['NGROUPS']
@@ -34,40 +34,39 @@ def parse_times(fits_fn, verbose=False):
         DRPFRMS3 = fits_hdul[0].header['DRPFRMS3']
         NRSTSTRT = fits_hdul[0].header['NRSTSTRT']
 
-        if verbose:
-            print(f'FITS file: {fits_fn}')
-            print(f'NGROUPS: {NGROUPS}, '
-                  f'NFRAMES: {NFRAMES}, '
-                  f'NINTS: {NINTS}, '
-                  f'GROUPGAP: {GROUPGAP}, '
-                  f'NRESETS: {NRESETS}, '
-                  f'TFRAME: {TFRAME}, '
-                  f'DRPFRMS1: {DRPFRMS1}, '
-                  f'DRPFRMS3: {DRPFRMS3}, '
-                  f'NRSTSTRT: {NRSTSTRT}')
+        # Get numResetRows from db file
+        nresetrows = get_num_reset_rows(
+            instrume=fits_hdul[0].header['INSTRUME'],
+            subarray=fits_hdul[0].header['SUBARRAY'],
+            readpatt=fits_hdul[0].header['READPATT']
+        )
+
+        # Remove data so save disk space
+        if delete_data:
+            fits_hdul[0].data = [0]
 
         # Getting all info from GROUP table
         groups_rec = fits_hdul['GROUP'].data
+        breakpoint()
+        # Get first and last INT number
+        first_int = min(groups_rec['integration_number'])
+        last_int = max(groups_rec['integration_number'])
+        nints_in_rec = last_int - first_int
 
-        # We need at least two rows
-        if len(groups_rec) < 2:
-            print(f'WARNING: not enough entries found in {fits_fn}')
-            return (None, None, None, None, None, None, None, None, None)
-
-        else:
+        # We need at least two rows in the GROUP table
+        if len(groups_rec) >= 2:
             # Frame index for each entry on the GROUP table
             frame_idx = []
-            # total number of frames per integratiom
-            frames_per_int = NGROUPS * NFRAMES + (NGROUPS - 1) * GROUPGAP + NRESETS
+            # total number of frames per integration
+            # frames_per_int = NGROUPS * NFRAMES + (NGROUPS - 1) * GROUPGAP + NRESETS
+            frames_per_int = NGROUPS * NFRAMES + (NGROUPS - 1) * GROUPGAP + DRPFRMS3 + NRESETS
             for i in range(len(groups_rec)):
                 this_int = groups_rec[i]['integration_number']
                 this_grp = groups_rec[i]['group_number']
                 # compute index and add it to the list
                 this_idx = ((this_int - 1) * frames_per_int
                             + this_grp * NFRAMES + (this_grp - 1) * GROUPGAP)
-                # adjust by one up if last group because RESET is part of it
-                if this_grp == NGROUPS:
-                    this_idx += 1
+                # formula above confirmed with JV on 10/28/2026 by email
                 frame_idx.append(this_idx)
             frame_idx = np.array(frame_idx)
 
@@ -75,12 +74,6 @@ def parse_times(fits_fn, verbose=False):
             dframe_idx = np.array(
                 [a - b for a, b, in zip(frame_idx[1:], frame_idx[:-1])]
             )
-
-            # GenCalcExp from OnBoardScript expression
-            gencalcexp = TFRAME * (NGROUPS * NFRAMES + (NGROUPS - 1) * GROUPGAP) * NINTS
-            # Then for MIRI, in MIRCALCEXP
-            exptime = gencalcexp + NRESETS * TFRAME * (NINTS - 1)
-            pctime = exptime + TFRAME * NINTS * DRPFRMS1
 
             # Account for observations that cross midnight
             groups_rec['end_day'] = groups_rec['end_day'] - min(groups_rec['end_day'])
@@ -194,20 +187,66 @@ def parse_times(fits_fn, verbose=False):
                       f' {duration/total_nframes:.6f}')
 
             # Compute last minus first with sampling uncertainty
-            max_duration = duration + 64e-3
-            min_duration = duration - 64e-3
+            max_duration = duration + 64e-3 - nints_in_rec * nresetrows * 10e-6
+            min_duration = duration - 64e-3 - nints_in_rec * nresetrows * 10e-6
             obs_tframe_range = [min_duration / total_nframes,
                                 max_duration / total_nframes]
-            # TFRAME range with uncertainty
-            print(f'NINTS = {NINTS}, NGROUPS = {NGROUPS}, NFRAMES = {NFRAMES}, '
-                  f'GROUPGAP = {GROUPGAP}, NRESETS = {NRESETS},'
-                  f' DRPFRMS1 = {DRPFRMS1}, DRPFRMS3 = {DRPFRMS3}, NRSTSTRT = {NRSTSTRT}')
+            # Empirical TFRAME range with uncertainty
             print(f' Cadence with sampling uncertainty (s) = '
                   f'{obs_tframe_range[0]:.6f} -- {obs_tframe_range[1]:.6f}')
 
-            return (seconds, diff_seconds,
+            return (TFRAME, seconds, diff_seconds,
                     frame_idx, dframe_idx, diff_nframes, group_end_times,
-                    NINTS, NGROUPS, obs_tframe_range)
+                    NINTS, NGROUPS, obs_tframe_range, total_nframes)
+
+        else:
+            print(f'WARNING: not enough entries found in {fits_fn}')
+            return None, None, None, None, None, None, None, None, None, None, None
+
+
+def get_num_reset_rows(instrume: str, subarray: str, readpatt: str) -> float:
+    """Return NumResetRows and FrameReadTime from SubarrayFrameTime table for given instrument
+    and subarray."""
+
+    num_reset_rows = 0
+    where_oss = f"AND OSS_Version <= '012.000.000.000' ORDER BY OSS_Version DESC LIMIT 1"
+
+    query = (f"SELECT NumResetRows "
+             f"FROM SubarrayFrameTime "
+             f"WHERE UPPER(Instrument) = '{instrume}' "
+             f"AND SubarrayName = '{subarray}' ")
+
+    query1 = query + where_oss
+
+    # Connect to the prd.db file and extract the necessary information
+    # +++ TFD NOTE THIS MIGHT STILL CHANGE BASED ON FEEDBACK FROM SEs
+    try:
+        prd_db = sqlite3.connect('prd.db')
+        db_cursor = prd_db.cursor()
+        # print("Executing: ", query1)
+        db_cursor.execute(query1)
+        db_row = db_cursor.fetchone()
+        num_reset_rows = db_row[0]
+        if num_reset_rows is None:
+            # Try query with ReadoutPattern
+            # print("NumResetRows not found, try with ReadoutPattern.")
+            where_readpatt = f"AND ReadoutPattern = '{readpatt}' "
+            query2 = query + where_readpatt + where_oss
+            # print("Executing: ", query2)
+            db_cursor.execute(query2)
+            db_row = db_cursor.fetchone()
+            num_reset_rows = db_row[0]
+            if num_reset_rows is None:
+                # print("NumResetRows not found, using value of 0.")
+                num_reset_rows = 0
+    except sqlite3.Error as err:
+        # print(f"NumResetRows query FAILED: {err}")
+        raise
+    finally:
+        if prd_db:
+            prd_db.close()
+
+    return num_reset_rows
 
 
 # ===== PLOT FUNCTIONS ========================================================
@@ -315,35 +354,39 @@ all_cadences_min = []
 all_cadences = []
 all_cadences_max = []
 all_obsids = []
+all_tframes = []
 
 for fits_fn in fits_fns:
-    # Check only NIRSpec
-    if 'nrs' in str(fits_fn):
-        print(fits_fn)
-        (seconds, diff_seconds, frame_idx, dframe_idx,
-         diff_nframes, group_end_times, nints, ngroups, cadences) = parse_times(fits_fn)
-        if seconds is None:
-            continue
-        else:
-            all_obsids.append(str(fits_fn).split('jw')[1][:8])
-            all_nints.append(nints)
-            all_ngroups.append(ngroups)
-            all_cadences_min.append(min(cadences))
-            all_cadences_max.append(max(cadences))
-            all_cadences.append(np.mean(cadences))
+    print(f'\nFITS file: {fits_fn}')
+    (tframe, seconds, diff_seconds, frame_idx, dframe_idx,
+     diff_nframes, group_end_times, nints, ngroups, cadences, tot_frames) = \
+        parse_times(fits_fn, delete_data=False, verbose=False)
+    if seconds is None:
+        continue
+    else:
+        # assert nints*(ngroups+1) >= tot_frames
+        all_obsids.append(str(fits_fn).split('jw')[1][:8])
+        all_tframes.append(tframe)
+        all_nints.append(nints)
+        all_ngroups.append(ngroups)
+        all_cadences_min.append(min(cadences))
+        all_cadences_max.append(max(cadences))
+        all_cadences.append(np.mean(cadences))
 
 # plot_dtime_vs_time(group_end_times, diff_seconds)
 # plot_cadence_vs_time(group_end_times, diff_seconds, diff_nframes)
 # plot_linear_regression_vs_time(frame_idx, seconds, dframe_idx, diff_seconds)
 
-nirspec_df = pd.DataFrame({'ngroups': all_ngroups, 'nints': all_nints,
-                           'cadences_min': all_cadences_min,
-                           'cadences_max': all_cadences_max,
-                           'cadences': all_cadences})
-nirspec_df.sort_values(by=['ngroups'], inplace=True)
+df = pd.DataFrame({'ngroups': all_ngroups, 'nints': all_nints,
+                   'cadences_min': all_cadences_min,
+                   'cadences_max': all_cadences_max,
+                   'cadences': all_cadences,
+                   'tframes': all_tframes})
+df.sort_values(by=['ngroups'], inplace=True)
 
 fig, ax = plt.subplots()
-p = ax.scatter(nirspec_df['nints'], nirspec_df['ngroups'], c=all_cadences_min)
+p = ax.scatter(df['nints'], df['ngroups'],
+               c=df['cadences'])
 ax.set_xlabel('NINTS')
 ax.set_ylabel('NGROUPS')
 ax.set_xscale('log')
@@ -351,32 +394,28 @@ ax.set_yscale('log')
 fig.colorbar(p, ax=ax, label='Cadence (s)')
 plt.show()
 
-# Compute mean cadence for each NINTS
-grouped_df = nirspec_df.groupby('nints')['cadences'].mean().reset_index()
 
 fig, ax = plt.subplots()
-ax.plot(grouped_df['nints'], grouped_df['cadences'], 'k+-', alpha=0.3)
-ax.plot(nirspec_df['nints'], nirspec_df['cadences_min'], 'g+', label='Cadence - unc', alpha=0.3)
-ax.plot(nirspec_df['nints'], nirspec_df['cadences_max'], 'r+', label='Cadence + unc', alpha=0.3)
-ax.axhline(0.902, label='TFRAME')
+ax.errorbar(df['nints'], df['cadences'] - df['tframes'],
+            fmt='k+', alpha=0.3,
+            yerr=df['cadences_max'] - df['cadences'])
+ax.axhline(0.)
 ax.set_xlabel('NINTS')
-ax.set_ylabel('Cadence (s)')
+ax.set_ylabel('Cadence (s) - TFRAME')
 ax.set_xscale('log')
-ax.legend()
+ax.set_yscale('symlog', linthresh=1e-5)
 plt.show()
 
-# Compute mean cadence for each NGROUPS
-grouped_df = nirspec_df.groupby('ngroups')['cadences'].mean().reset_index()
 
 fig, ax = plt.subplots()
-ax.plot(grouped_df['ngroups'], grouped_df['cadences'], 'k+-', alpha=0.3)
-ax.plot(nirspec_df['ngroups'], nirspec_df['cadences_min'], 'g+', label='Cadence - unc', alpha=0.3)
-ax.plot(nirspec_df['ngroups'], nirspec_df['cadences_max'], 'r+', label='Cadence + unc', alpha=0.3)
-ax.axhline(0.902, label='TFRAME')
+ax.errorbar(df['ngroups'], df['cadences'] - df['tframes'],
+            fmt='k+', alpha=0.3,
+            yerr=df['cadences_max'] - df['cadences'])
+ax.axhline(0.)
 ax.set_xlabel('NGROUPS')
-ax.set_ylabel('Cadence (s)')
+ax.set_ylabel('Cadence (s) - TFRAME')
+ax.set_yscale('symlog', linthresh=1e-5)
 ax.set_xscale('log')
-ax.legend()
 plt.show()
 
 
@@ -384,26 +423,32 @@ plt.show()
 def compute_sum_error(row):
     # draw 1000 random cadences list of the right size
     rng = np.random.default_rng(42)
-    a = (rng.random((int(row['ngroups']), 1000))
+    a = (rng.random((int(row['ngroups']+1), 1000))
          * (row['cadences_max'] - row['cadences_min']) + row['cadences_min'])
-    row['sum_mean'] = np.mean(np.sum(a, axis=0)-0.902 * row['ngroups'])
+    row['sum_mean'] = np.mean(np.sum(a, axis=0) - row['tframes'] * (row['ngroups'] + 1))
     row['sum_stdev'] = np.std(np.sum(a, axis=0))
     return row
 
-nirspec_df = nirspec_df.apply(compute_sum_error, axis=1)
-
-# Compute mean cadence for each NGROUPS
-grouped_df = nirspec_df.groupby('ngroups')['sum_mean'].mean().reset_index()
+df = df.apply(compute_sum_error, axis=1)
 
 fig, ax = plt.subplots()
-ax.plot(grouped_df['ngroups'], grouped_df['sum_mean'], 'k+-', alpha=0.3)
-# ax.plot(nirspec_df['ngroups'], grouped_df['sum_mean']+nirspec_df['sum_stdev'], 'g+', label='Cadence - unc', alpha=0.3)
-# ax.plot(nirspec_df['ngroups'], grouped_df['sum_mean']-nirspec_df['sum_stdev'], 'r+', label='Cadence + unc', alpha=0.3)
+ax.errorbar(df['ngroups'], df['sum_mean'] * 1e3,
+            fmt='k+', alpha=0.3, yerr=df['sum_stdev'] * 1e3)
 ax.set_xlabel('NGROUPS')
-ax.set_ylabel('NGROUPS x (Cadence - TFRAME) (s)')
+ax.set_ylabel('(NGROUPS + 1) x (Cadence - TFRAME) (ms)')
 ax.set_xscale('log')
 ax.legend()
 plt.show()
 
+fig, ax = plt.subplots()
+p = ax.scatter(df['ngroups'], df['nints'],
+               c=df['ngroups'] * df['nints'] * (df['cadences'] - df['tframes']))
+ax.set_xlabel('NGROUPS')
+ax.set_ylabel('NINTS')
+fig.colorbar(p, ax=ax, label='NGROUPS x NINTS x (Cadence - TFRAME) (ms)')
+ax.set_xscale('log')
+ax.set_yscale('log')
+ax.legend()
+plt.show()
 
 ## TODO: check error bars
