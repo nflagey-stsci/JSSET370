@@ -171,6 +171,9 @@ def compare_times(fits_fn):
             # convert offset into the "10us" parameter
             ten_us = (offset - 0.9512e-3) / nresetrows + 10e-6
 
+            # compute metric of success
+            metric_of_success = np.mean((predicted - expected) ** 2)
+
             # plot
             fig, ax = plt.subplots(layout='constrained', figsize=(10, 6))
             ax.plot(pd.to_datetime(tmp_df['group_end_time']),
@@ -186,19 +189,17 @@ def compare_times(fits_fn):
             # labels and stuff
             ax.set_ylabel('Time difference (ms)')
             ax.set_xlabel('Date')
-            fig.suptitle(fits_fn.name)
+            fig.suptitle(fits_fn.name + f' - MoS = {metric_of_success:5.3g}')
             ax.set_title(f'IntGapTime offset = {offset*1e3:5.3g}ms  -  OR  -  0.9512ms overhead and TSAMPLE = {ten_us*1e6:5.3g}us')
             ax.grid()
             plt.legend()
             plt.show()
 
-            # compute metric of success
-            metric_of_success = np.mean((predicted - expected) ** 2)
             # update best resul
             if metric_of_success < best_dict['metric']:
                 best_dict.update(metric=metric_of_success,
                                  value=offset,
-                                 df=tmp_df,
+                                 df=tmp_df.copy(),
                                  overlap_values=predicted)
 
             # return metric of success
@@ -290,7 +291,7 @@ def compare_times(fits_fn):
         ax.set_ylabel('Time (ms)')
         ax.set_xlabel('Date')
         fig.suptitle(fits_fn.name)
-        ax.set_title(f'IntGapTime offset = {result.x:5.3g}s  -  OR  -  '
+        ax.set_title(f'IntGapTime offset = {result.x * 1e3:5.3g}ms  -  OR  -  '
                      f'0.9512ms overhead and TSAMPLE = {best_10us * 1e6:5.3g}us')
         ax.grid()
         plt.legend()
@@ -379,7 +380,6 @@ def compute_group_end_times(df, ngroups, nints,
     return df
 
 
-
 def get_num_reset_rows(instrume: str, subarray: str, readpatt: str) -> float:
     """Return NumResetRows and FrameReadTime from SubarrayFrameTime table for given instrument
     and subarray."""
@@ -449,6 +449,7 @@ for fits_fn in fits_fns:
     # if ('jw02454' in fits_fn.name) & ('ALLSEG' in fits_fn.name):
     # if ('jw01729' in fits_fn.name) & ('seg' not in fits_fn.name):
     # if ('jw03838001001_' in fits_fn.name) & ('seg' not in fits_fn.name):
-    if ('1492' in fits_fn.name) & ('nrs' in fits_fn.name) & ('seg' not in fits_fn.name):
+    # if ('jw02334' in fits_fn.name) & ('nrs' in fits_fn.name) & ('seg' not in fits_fn.name):
     # if ('2457' in fits_fn.name) & ('nrs' in fits_fn.name):
+    if ('jw01373' in fits_fn.name) & ('nrc' in fits_fn.name):
         old_d, new_d = compare_times(fits_fn)
