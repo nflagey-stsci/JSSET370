@@ -51,7 +51,10 @@ def get_telem(mnemonics, visits, token=None):
         sorted_values = sorted(values, key=lambda d: d["time"])
         df = pd.DataFrame.from_dict(sorted_values)
 
-        df["time"] = pd.to_datetime(df["time"])
-        df["timedelta"] = df["time"].diff().dt.total_seconds()
+        if len(df) > 0:
+            df["time"] = pd.to_datetime(df["time"])
+            df["timedelta"] = df["time"].diff().dt.total_seconds()
+        else:
+            print("No telemetry data found ... returning empty dataframe.")
 
     return df
